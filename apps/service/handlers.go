@@ -7,6 +7,7 @@ import (
 	"log"
 	"net/http"
 	"net/mail"
+	"strings"
 
 	"github.com/dxe/service/config"
 	"github.com/dxe/service/data"
@@ -49,6 +50,11 @@ func (s *server) createMessageHandler(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	// Trimmed so the duplicate check and the From address aren't thrown off by
+	// stray whitespace.
+	body.Name = strings.TrimSpace(body.Name)
+	body.Email = strings.TrimSpace(body.Email)
+
 	_, err = mail.ParseAddress(body.Email)
 	if err != nil {
 		http.Error(w, fmt.Sprintf("invalid email address: %v", err), http.StatusBadRequest)
@@ -87,13 +93,18 @@ func (s *server) createMessageHandler(w http.ResponseWriter, r *http.Request) {
 		},
 	}
 
-	err = model.InsertMessage(s.db, message)
+	duplicate, err := model.InsertMessage(s.db, message)
 	if err != nil {
 		log.Printf("error saving message: %v", err)
 		http.Error(w, fmt.Sprintf("error saving message: %v", err), http.StatusInternalServerError)
 		return
 	}
 
+	if duplicate {
+		log.Printf("duplicate message for campaign %q recorded but will not be sent", body.Campaign)
+	}
+
+	// Duplicates get the same response so the signer still sees the thank-you.
 	w.Write([]byte("ok"))
 }
 
