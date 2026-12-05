@@ -26,30 +26,18 @@ type Message struct {
 
 const (
 	StatusPending = "PENDING"
-	// StatusDuplicate marks a message that repeats an earlier one from the same
-	// person for the same campaign. It is recorded but never sent.
+	// StatusDuplicate marks a message that repeats one already sent from the
+	// same person for the same campaign. It is recorded but never sent.
 	StatusDuplicate = "DUPLICATE"
 )
 
-// InsertMessage records a message. A message is a duplicate when the same
-// email and name have already submitted one for the same campaign; duplicates
-// are stored with StatusDuplicate so the worker does not send them. Returns
-// whether the message was a duplicate.
+// InsertMessage queues a message for the worker to send.
 //
-// The check and the insert are not atomic, so two identical requests arriving
-// at the same instant can both be sent.
-func InsertMessage(db *sqlx.DB, message Message) (bool, error) {
-	message.Status = StatusPending
-	if dedupeApplies(message.Campaign.String) {
-		duplicate, err := hasEarlierMessage(db, message)
-		if err != nil {
-			return false, fmt.Errorf("check duplicate: %w", err)
-		}
-		if duplicate {
-			message.Status = StatusDuplicate
-		}
-	}
-
+// Keep this path to a single insert. Messages are stored as PENDING so that as
+// much work as possible happens later in the worker, off the request path,
+// which lets the service absorb spikes in traffic. Checks such as duplicate
+// detection belong in the worker (see DuplicateTracker), not here.
+func InsertMessage(db *sqlx.DB, message Message) error {
 	_, err := db.NamedExec(
 		`INSERT INTO messages (
 			ip_address,
@@ -72,39 +60,73 @@ func InsertMessage(db *sqlx.DB, message Message) (bool, error) {
 			:city,
 			:message,
 			:campaign,
-			:status
+			'PENDING'
 		)`,
 		message,
 	)
 	if err != nil {
-		return false, fmt.Errorf("insert: %w", err)
+		return fmt.Errorf("insert: %w", err)
 	}
-	return message.Status == StatusDuplicate, nil
+	return nil
 }
 
-// hasEarlierMessage reports whether a message with the same campaign, email
-// and name is already queued or sent. FAILED messages are ignored so that a
-// resubmission after a failed send still goes out, and DUPLICATE ones because
-// they always sit behind an earlier match.
+// DuplicateTracker decides, for one batch of messages being sent, which ones
+// repeat a message already sent with the same campaign, email and name. Names
+// match ignoring case and extra whitespace; emails ignoring case.
 //
-// Email is matched by the column's collation (case-insensitive by default in
-// MySQL) so the (campaign, email) index can be used; names are compared in Go.
-func hasEarlierMessage(db *sqlx.DB, message Message) (bool, error) {
+// Only SENT messages count, so a resubmission after a FAILED send still goes
+// out. Messages sent earlier in the same batch count too, since their status is
+// only written once the batch is done. Process a batch in ID order so the first
+// submission is the one sent.
+//
+// Two workers sending identical messages in separate batches at the same moment
+// can both send.
+type DuplicateTracker struct {
+	db   *sqlx.DB
+	sent map[string]bool
+}
+
+func NewDuplicateTracker(db *sqlx.DB) *DuplicateTracker {
+	return &DuplicateTracker{db: db, sent: map[string]bool{}}
+}
+
+// IsDuplicate reports whether message repeats one already sent. Messages for
+// test campaigns are never duplicates.
+func (t *DuplicateTracker) IsDuplicate(message Message) (bool, error) {
+	if !dedupeApplies(message.Campaign.String) {
+		return false, nil
+	}
+	if t.sent[duplicateKey(message)] {
+		return true, nil
+	}
+
+	// Email is matched by the column's collation (case-insensitive by default
+	// in MySQL) so the (campaign, email) index can be used; names are compared
+	// in Go.
 	var names []string
-	err := db.Select(
+	err := t.db.Select(
 		&names,
 		`SELECT name
 		FROM messages
-		WHERE campaign <=> ?
+		WHERE campaign = ?
 			AND email = ?
-			AND status IN ('PENDING', 'IN_PROGRESS', 'SENT')`,
-		message.Campaign,
+			AND status = 'SENT'`,
+		message.Campaign.String,
 		message.Email,
 	)
 	if err != nil {
-		return false, err
+		return false, fmt.Errorf("check duplicate: %w", err)
 	}
 	return containsName(names, message.Name), nil
+}
+
+// MarkSent records that message was sent in this batch.
+func (t *DuplicateTracker) MarkSent(message Message) {
+	t.sent[duplicateKey(message)] = true
+}
+
+func duplicateKey(message Message) string {
+	return message.Campaign.String + "\x00" + strings.ToLower(message.Email) + "\x00" + normalizeName(message.Name)
 }
 
 func containsName(names []string, name string) bool {
@@ -138,7 +160,7 @@ func GetMessagesToProcess(db *sqlx.DB) ([]Message, error) {
 	var messages []Message
 	err = tx.Select(
 		&messages,
-		`SELECT id, name, email, message, campaign FROM messages WHERE status = 'PENDING' LIMIT 50 FOR UPDATE`,
+		`SELECT id, name, email, message, campaign FROM messages WHERE status = 'PENDING' ORDER BY id LIMIT 50 FOR UPDATE`,
 	)
 	if err != nil {
 		tx.Rollback()

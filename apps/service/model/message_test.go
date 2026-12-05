@@ -1,6 +1,9 @@
 package model
 
-import "testing"
+import (
+	"database/sql"
+	"testing"
+)
 
 func TestContainsName(t *testing.T) {
 	existing := []string{"Jane Doe", "John Smith"}
@@ -44,5 +47,30 @@ func TestDedupeApplies(t *testing.T) {
 		if got := dedupeApplies(tt.campaign); got != tt.want {
 			t.Errorf("dedupeApplies(%q) = %v, want %v", tt.campaign, got, tt.want)
 		}
+	}
+}
+
+func msg(campaign, email, name string) Message {
+	return Message{
+		Campaign: sql.NullString{String: campaign, Valid: campaign != ""},
+		Email:    email,
+		Name:     name,
+	}
+}
+
+// These cases never reach the database, so the tracker runs without one.
+func TestDuplicateTrackerWithinBatch(t *testing.T) {
+	tracker := NewDuplicateTracker(nil)
+	tracker.MarkSent(msg("duck", "jane@x.com", "Jane Doe"))
+
+	dup, err := tracker.IsDuplicate(msg("duck", "JANE@x.com", " jane  DOE "))
+	if err != nil || !dup {
+		t.Errorf("repeat within batch: got (%v, %v), want (true, nil)", dup, err)
+	}
+
+	tracker.MarkSent(msg("test:duck", "t@x.com", "Tess"))
+	dup, err = tracker.IsDuplicate(msg("test:duck", "t@x.com", "Tess"))
+	if err != nil || dup {
+		t.Errorf("test campaign: got (%v, %v), want (false, nil)", dup, err)
 	}
 }
