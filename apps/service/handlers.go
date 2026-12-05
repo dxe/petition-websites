@@ -50,8 +50,8 @@ func (s *server) createMessageHandler(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	// Trimmed so the duplicate check and the From address aren't thrown off by
-	// stray whitespace.
+	// Trimmed so the worker's duplicate check and the From address aren't thrown
+	// off by stray whitespace.
 	body.Name = strings.TrimSpace(body.Name)
 	body.Email = strings.TrimSpace(body.Email)
 
@@ -93,18 +93,13 @@ func (s *server) createMessageHandler(w http.ResponseWriter, r *http.Request) {
 		},
 	}
 
-	duplicate, err := model.InsertMessage(s.db, message)
+	err = model.InsertMessage(s.db, message)
 	if err != nil {
 		log.Printf("error saving message: %v", err)
 		http.Error(w, fmt.Sprintf("error saving message: %v", err), http.StatusInternalServerError)
 		return
 	}
 
-	if duplicate {
-		log.Printf("duplicate message for campaign %q recorded but will not be sent", body.Campaign)
-	}
-
-	// Duplicates get the same response so the signer still sees the thank-you.
 	w.Write([]byte("ok"))
 }
 

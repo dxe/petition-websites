@@ -113,10 +113,21 @@ func processNewMessages(db *sqlx.DB) {
 		return
 	}
 
-	var success, fail []int
+	var success, fail, duplicate []int
+	duplicates := model.NewDuplicateTracker(db)
 
 	for _, message := range messages {
 		fmt.Printf("Processing message id: %v\n", message.ID)
+
+		isDuplicate, err := duplicates.IsDuplicate(message)
+		if err != nil {
+			// Sending a possible duplicate is better than dropping a message.
+			fmt.Printf("Error checking for duplicate, sending anyway: %v\n", err)
+		} else if isDuplicate {
+			fmt.Printf("Message id %v is a duplicate, not sending\n", message.ID)
+			duplicate = append(duplicate, message.ID)
+			continue
+		}
 
 		campaignName := message.Campaign.String
 		settings, ok := config.CampaignEmailSettings[campaignName]
@@ -150,6 +161,7 @@ func processNewMessages(db *sqlx.DB) {
 		if config.IsDevelopment {
 			mailer.LogEmail(sendOptions)
 			success = append(success, message.ID)
+			duplicates.MarkSent(message)
 			continue
 		}
 		err = mailer.Send(mailClient, sendOptions)
@@ -158,6 +170,7 @@ func processNewMessages(db *sqlx.DB) {
 			fail = append(fail, message.ID)
 		} else {
 			success = append(success, message.ID)
+			duplicates.MarkSent(message)
 		}
 	}
 
@@ -167,6 +180,11 @@ func processNewMessages(db *sqlx.DB) {
 	}
 
 	err = model.UpdateMessageStatus(db, fail, "FAILED")
+	if err != nil {
+		fmt.Printf("Error updating message status: %v\n", err)
+	}
+
+	err = model.UpdateMessageStatus(db, duplicate, model.StatusDuplicate)
 	if err != nil {
 		fmt.Printf("Error updating message status: %v\n", err)
 	}
