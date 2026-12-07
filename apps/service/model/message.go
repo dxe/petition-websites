@@ -36,7 +36,7 @@ const (
 // Keep this path to a single insert. Messages are stored as PENDING so that as
 // much work as possible happens later in the worker, off the request path,
 // which lets the service absorb spikes in traffic. Checks such as duplicate
-// detection belong in the worker (see DuplicateTracker), not here.
+// detection belong in the worker.
 func InsertMessage(db *sqlx.DB, message Message) error {
 	_, err := db.NamedExec(
 		`INSERT INTO messages (
@@ -146,8 +146,7 @@ func normalizeName(name string) string {
 }
 
 // dedupeApplies is false for test campaigns ("test", "test:<campaign>", or
-// none), which are submitted repeatedly on purpose and only email the tech
-// team.
+// none), which are submitted repeatedly on purpose.
 func dedupeApplies(campaign string) bool {
 	return campaign != "" && campaign != "test" && !strings.HasPrefix(campaign, "test:")
 }
