@@ -2,6 +2,7 @@ package main
 
 import (
 	"fmt"
+	"log"
 	"net/http"
 	"strings"
 	"time"
@@ -29,6 +30,8 @@ var (
 )
 
 func main() {
+	log.Printf("Starting service (env: %q, port: %v)", config.GoEnv, config.Port)
+
 	db := getDb()
 	defer db.Close()
 	s := NewServer(db)
